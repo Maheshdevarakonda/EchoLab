@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-analyze.py -- audio helpers and the PCA detector used by EchoLab (library; the website is app.py).
+analyze.py -- audio helpers and the PCA detector used by EchoLab (library; the website is streamlit_app.py).
 
   load_audio     any audio file / bytes -> mono 16 kHz float32 (WAV/FLAC/OGG; MP3/M4A via librosa+ffmpeg)
   make_windows   10 s analysis windows (short clips are repeated, the end of a long clip is always covered)

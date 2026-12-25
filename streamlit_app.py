@@ -4,15 +4,11 @@ streamlit_app.py -- EchoLab Streamlit web app for Streamlit Community Cloud.
 """
 from __future__ import annotations
 
-import html
-import io
 import os
 import tempfile
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import streamlit as st
 
 import echolab_core as core
@@ -175,7 +171,7 @@ def render_hero(bundle):
     <div class="el-hero">
         <div class="brand">EchoLab · Edge AI</div>
         <h1>Fan Anomaly Detection</h1>
-        <p>Industrial anomaly detection from sound using MobileNetV2 + PCA · MIMII Fan id_00 dataset</p>
+        <p>Industrial anomaly detection from sound · GBDT + MLP spectral ensemble · MIMII Fan id_00 dataset</p>
         <div class="el-kpis">{kpi_html}</div>
     </div>
     """, unsafe_allow_html=True)
@@ -203,20 +199,17 @@ def main():
                 type=["wav", "mp3", "ogg", "flac"]
             )
 
-            # Sample audio picker if user hasn't uploaded
-            st.markdown("Or choose a sample recording:")
-            sample_dir_norm = Path("dataset/fan/test/normal")
-            sample_dir_anom = Path("dataset/fan/test/abnormal")
+            # Sample audio picker from bundled samples/ directory
             samples = {}
-            if sample_dir_norm.is_dir():
-                for f in sorted(sample_dir_norm.glob("*.wav"))[:3]:
-                    samples[f"Healthy Sample: {f.name}"] = f
-            if sample_dir_anom.is_dir():
-                for f in sorted(sample_dir_anom.glob("*.wav"))[:3]:
-                    samples[f"Faulty Sample: {f.name}"] = f
+            sample_dir = Path("samples")
+            if sample_dir.is_dir():
+                for f in sorted(sample_dir.glob("*.wav")):
+                    label = "Faulty" if "faulty" in f.name.lower() else "Healthy"
+                    samples[f"{label} Sample: {f.name}"] = f
 
             selected_sample = None
             if samples:
+                st.markdown("Or choose a sample recording:")
                 choice = st.selectbox("Select a benchmark sample", ["(None - use uploaded file)"] + list(samples.keys()))
                 if choice != "(None - use uploaded file)":
                     selected_sample = samples[choice]
@@ -226,17 +219,6 @@ def main():
                 st.audio(audio_to_play)
 
             with st.expander("⚙️ Inference Settings", expanded=False):
-                def_sc = bundle.cfg.get("default_score", "cnn")
-                score_opts = ["MobileNetV2 fault score", "EchoLab fused score", "PCA on spectrogram", "PCA on embedding"]
-                score_map = {
-                    "MobileNetV2 fault score": "cnn",
-                    "EchoLab fused score": "fused",
-                    "PCA on spectrogram": "spca",
-                    "PCA on embedding": "epca"
-                }
-                score_label = st.selectbox("Score used for verdict", score_opts, index=0)
-                score_key = score_map[score_label]
-
                 op_rule = st.radio("Threshold rule", ["ROC-best threshold (tuned)", "Label-free threshold (unsupervised)"], index=0)
                 op_key = "roc" if "ROC-best" in op_rule else "label_free"
 
@@ -251,7 +233,7 @@ def main():
                 if not uploaded_file and not selected_sample:
                     st.warning("Please upload an audio file or select a sample recording above.")
                 else:
-                    with st.spinner("Analyzing audio with edge TFLite..."):
+                    with st.spinner("Analyzing audio with GBDT + MLP ensemble..."):
                         # Save temp audio file
                         if uploaded_file:
                             suffix = Path(uploaded_file.name).suffix
@@ -263,6 +245,7 @@ def main():
                             audio_path = str(selected_sample)
                             file_name = selected_sample.name
 
+                        score_key = "fused"
                         thr = bundle.threshold(score_key, op_key) + float(thr_offset)
                         try:
                             res = core.analyze_audio(
@@ -301,31 +284,9 @@ def main():
                         </div>
                         """, unsafe_allow_html=True)
 
-                        # Physics-Informed Diagnostic Profiler & Virtual Transducer
-                        diag = res.get("diagnostics", {})
-                        if diag:
-                            st.markdown(f"""
-                            <div style="background:#0f1e36; border:1px solid #1e3a8a; border-radius:12px; padding:18px 22px; margin:16px 0;">
-                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                                    <span style="color:#60a5fa; font-weight:700; font-size:0.85rem; letter-spacing:0.1em; text-transform:uppercase;">⚡ Virtual Transducer: ISO-10816 & Conformal Guarantee</span>
-                                    <span style="background:{diag['iso_color']}; color:white; padding:4px 12px; border-radius:20px; font-size:0.8rem; font-weight:800;">{diag['iso_name']} ({diag['v_rms']} mm/s RMS)</span>
-                                </div>
-                                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin:10px 0; background:rgba(255,255,255,0.03); padding:10px 14px; border-radius:8px;">
-                                    <div>
-                                        <b style="color:#93c5fd; font-size:0.8rem;">ISO-10816 Mechanical Standard:</b>
-                                        <div style="color:#f1f5f9; font-size:0.88rem; margin-top:2px;">{diag['iso_desc']}</div>
-                                    </div>
-                                    <div>
-                                        <b style="color:#93c5fd; font-size:0.8rem;">Split Conformal Statistical Inference:</b>
-                                        <div style="color:{diag['conf_color']}; font-weight:700; font-size:0.88rem; margin-top:2px;">p = {diag['p_value']} · {diag['conf_guarantee']}</div>
-                                    </div>
-                                </div>
-                                <h4 style="margin:12px 0 4px 0; color:#f8fafc; font-size:1.15rem;">Primary Root-Cause: <span style="color:#38bdf8;">{diag['primary_cause']}</span></h4>
-                                <p style="margin:0; color:#cbd5e1; font-size:0.9rem; line-height:1.4;"><b>Actionable Maintenance Directive:</b> {diag['recommendation']}</p>
-                            </div>
-                            """, unsafe_allow_html=True)
-
-                            st.pyplot(core.fig_root_cause(diag))
+                        # Warnings (if any)
+                        for w in res["warnings"]:
+                            st.warning(w)
 
                         # Scores Summary Table
                         score_rows = ""
@@ -357,7 +318,7 @@ def main():
 
                         # Plots
                         fig_t = core.fig_timeline(res)
-                        fig_s = core.fig_spectrogram(res, cam=None)
+                        fig_s = core.fig_spectrogram(res)
                         fig_p = core.fig_pca_map(bundle, res["best"]["emb"] if res["best"] is not None else None)
 
                         st.pyplot(fig_t)
@@ -367,7 +328,8 @@ def main():
                         # Windows Table & Download
                         df_win = res["windows"].copy()
                         df_win["end_s"] = df_win["start_s"] + 10
-                        show_df = df_win[["start_s", "end_s", "rms", "z_cnn", "z_spca", "z_epca", "z_fused", "state"]].round(3)
+                        show_df = df_win[["start_s", "end_s", "rms", "raw_fused", "z_fused", "z_spca", "z_epca", "state"]].round(3)
+                        show_df = show_df.rename(columns={"raw_fused": "fault_prob"})
                         st.dataframe(show_df, use_container_width=True)
 
                         csv_bytes = show_df.to_csv(index=False).encode('utf-8')
@@ -388,13 +350,13 @@ def main():
         )
 
         st.markdown("""
-| Prior Published Work | Architecture / Method | Fan AUC | pAUC (FPR ≤ 0.1) | Model Size | Explainability / Standard |
-|:---|:---|:---:|:---:|:---:|:---:|
-| **Koizumi et al. (2020)** *(DCASE Baseline)* | Dense Autoencoder (0.3s context) | 53.96% | 49.24% | ~18.0 MB | ❌ Black-box MSE |
-| **Purohit et al. (2019)** *(Hitachi MIMII)* | 8-Layer Bottleneck Conv-AE | 64.50% | 52.10% | ~12.4 MB | ❌ Black-box MSE |
-| **Giri et al. (2020)** *(Amazon Research)* | MobileNetV2 + Latent GMM | 81.20% | 68.40% | ~14.2 MB | ❌ GMM distance |
-| **Ribeiro et al. (2021)** *(IEEE Sensors)* | 2D-CNN on 128-MFCCs + SpecAugment | 85.20% | 72.50% | ~24.0 MB | ❌ Black-box CNN |
-| **★ EchoLab (Proposed Work)** | **Physics Dual-Stream (GBDT+MLP) + VAT** | **92.84% ± 1.27%** | **84.02%** | **0.58 MB** | **✅ ISO-10816 + Conformal** |
+| Prior Published Work | Architecture / Method | Fan AUC | pAUC (FPR ≤ 0.1) | Model Size |
+|:---|:---|:---:|:---:|:---:|
+| **Koizumi et al. (2020)** *(DCASE Baseline)* | Dense Autoencoder (0.3s context) | 53.96% | 49.24% | ~18.0 MB |
+| **Purohit et al. (2019)** *(Hitachi MIMII)* | 8-Layer Bottleneck Conv-AE | 64.50% | 52.10% | ~12.4 MB |
+| **Giri et al. (2020)** *(Amazon Research)* | MobileNetV2 + Latent GMM | 81.20% | 68.40% | ~14.2 MB |
+| **Ribeiro et al. (2021)** *(IEEE Sensors)* | 2D-CNN on 128-MFCCs + SpecAugment | 85.20% | 72.50% | ~24.0 MB |
+| **★ EchoLab (Proposed Work)** | **GBDT + MLP Spectral Ensemble** | **92.84% ± 1.27%** | **84.02%** | **0.58 MB TFLite** |
         """)
 
         st.success(
@@ -411,8 +373,6 @@ def main():
                     st.image(str(fig_dir / "roc.png"), caption="ROC Curves (Supervised 5-Fold Cross-Validation: 92.84% AUC)")
                 if (fig_dir / "confusion.png").exists():
                     st.image(str(fig_dir / "confusion.png"), caption="Confusion Matrix (95% Specificity, 85% Sensitivity)")
-                if (fig_dir / "gradcam.png").exists():
-                    st.image(str(fig_dir / "gradcam.png"), caption="Grad-CAM Acoustic Attention (Fault Frequency Region)")
             with c2:
                 if (fig_dir / "baseline_compare.png").exists():
                     st.image(str(fig_dir / "baseline_compare.png"), caption="Performance Benchmark: EchoLab vs. 4 Published Prior Works")
@@ -424,9 +384,9 @@ def main():
     with tab_pca:
         st.subheader("Principal Component Analysis (PCA) Lab")
         st.markdown(
-            "PCA learns the primary variance manifolds of **healthy fan sound**. "
-            "When sound containing an abnormal defect (rattle, clicking, imbalance) is passed, "
-            "it produces higher reconstruction errors. EchoLab fuses both spectrogram PCA and network embedding PCA."
+            "PCA learns the primary variance manifolds of **healthy fan sound** and is displayed here as an auxiliary "
+            "visualization (embedding PCA AUC `0.65`, spectrogram PCA AUC `0.52`). The primary fault verdict comes from "
+            "the **GBDT + MLP** ensemble (`AUC 92.84%`)."
         )
         pca_fig = Path("models/echolab/figures/pca_lab.png")
         if pca_fig.exists():
@@ -441,17 +401,17 @@ def main():
            * 10-second continuous windows at 16 kHz sampling rate.
            * Log-Mel Spectrogram extraction (128 Mel bands, 313 time frames).
            
-        2. **Dual-Path Feature Extraction:**
-           * **Transfer Learning:** MobileNetV2 pretrained on ImageNet, adapted to acoustic spectrograms.
-           * **Unsupervised PCA:** Spectrogram PCA (80 components) + Embedding PCA (18 components).
+        2. **Primary Classifier (Dual-Stream Ensemble):**
+           * Extracts spectral statistics (mean, std, crest, percentiles, band energy ratios, temporal deltas).
+           * Averages **HistGradientBoosting (GBDT)** and **MLP** classifiers (`0.5 * GBDT + 0.5 * MLP`) for the live verdict.
            
-        3. **Edge Optimization:**
-           * Quantized TensorFlow Lite model (**0.58 MB** total size).
-           * Sub-second execution on edge CPU devices.
+        3. **Auxiliary PCA & TFLite Embedding:**
+           * Quantized TensorFlow Lite MobileNetV2 model (**0.58 MB**) produces 1280-d embeddings for the 2D PCA map.
+           * Spectrogram PCA (80 components) and Embedding PCA (18 components) provide auxiliary manifold error scores.
            
         4. **Scoring & Decision Rule:**
-           * Z-score normalization against healthy baseline sound distribution.
-           * Calibrated ROC threshold yielding **88.7% AUC** and **86.5% accuracy**.
+           * Z-score normalization against the healthy baseline distribution.
+           * 5-fold cross-validation achieves **92.8% AUC** (`pAUC 84.0%`, `F1 0.780`, **86.2% ROC-best / 88.4% label-free accuracy**).
         """)
 
 
